@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using ActualLab.Internal;
 
 namespace ActualLab.Collections;
@@ -67,8 +68,7 @@ public class RadixHeapSet<T> : IEnumerable<(long Priority, T Value)>
         if (!_bucketIndexes.TryAdd(value, index))
             return false;
 
-        _buckets[index].Add(value, priority);
-        OnAdded(index, priority);
+        AddNew(index, priority, value);
         return true;
     }
 
@@ -78,20 +78,12 @@ public class RadixHeapSet<T> : IEnumerable<(long Priority, T Value)>
     public void AddOrUpdate(long priority, T value)
     {
         var index = GetBucketIndex(priority);
-        var bucket = _buckets[index];
-        if (_bucketIndexes.TryGetValue(value, out var oldIndex)) {
-            if (oldIndex == index) {
-                OnRemoved(index, bucket[value]);
-                bucket[value] = priority;
-                OnAdded(index, priority);
-                return;
-            }
-            _buckets[oldIndex].Remove(value, out var oldPriority);
-            OnRemoved(oldIndex, oldPriority);
+        if (!_bucketIndexes.TryGetValue(value, out var oldIndex)) {
+            _bucketIndexes.Add(value, index);
+            AddNew(index, priority, value);
+            return;
         }
-        _bucketIndexes[value] = index;
-        bucket.Add(value, priority);
-        OnAdded(index, priority);
+        Update(oldIndex, _buckets[oldIndex][value], index, priority, value);
     }
 
 #if NET5_0_OR_GREATER
@@ -100,30 +92,16 @@ public class RadixHeapSet<T> : IEnumerable<(long Priority, T Value)>
     public bool AddOrUpdateToLower(long priority, T value)
     {
         var index = GetBucketIndex(priority);
-        var bucket = _buckets[index];
-        if (_bucketIndexes.TryGetValue(value, out var oldIndex)) {
-            if (oldIndex == index) {
-                var oldPriority = bucket[value];
-                if (oldPriority <= priority)
-                    return false;
-
-                bucket[value] = priority;
-                OnAdded(index, priority);
-                return true;
-            }
-            else {
-                var oldBucket = _buckets[oldIndex];
-                var oldPriority = oldBucket[value];
-                if (oldPriority <= priority)
-                    return false;
-
-                oldBucket.Remove(value);
-                OnRemoved(oldIndex, oldPriority);
-            }
+        if (!_bucketIndexes.TryGetValue(value, out var oldIndex)) {
+            _bucketIndexes.Add(value, index);
+            AddNew(index, priority, value);
+            return true;
         }
-        _bucketIndexes[value] = index;
-        bucket.Add(value, priority);
-        OnAdded(index, priority);
+        var oldPriority = _buckets[oldIndex][value];
+        if (oldPriority <= priority)
+            return false;
+
+        Update(oldIndex, oldPriority, index, priority, value);
         return true;
     }
 
@@ -133,30 +111,16 @@ public class RadixHeapSet<T> : IEnumerable<(long Priority, T Value)>
     public bool AddOrUpdateToHigher(long priority, T value)
     {
         var index = GetBucketIndex(priority);
-        var bucket = _buckets[index];
-        if (_bucketIndexes.TryGetValue(value, out var oldIndex)) {
-            if (oldIndex == index) {
-                var oldPriority = bucket[value];
-                if (oldPriority >= priority)
-                    return false;
-
-                bucket[value] = priority;
-                OnRemoved(index, oldPriority);
-                return true;
-            }
-            else {
-                var oldBucket = _buckets[oldIndex];
-                var oldPriority = oldBucket[value];
-                if (oldPriority >= priority)
-                    return false;
-
-                oldBucket.Remove(value);
-                OnRemoved(oldIndex, oldPriority);
-            }
+        if (!_bucketIndexes.TryGetValue(value, out var oldIndex)) {
+            _bucketIndexes.Add(value, index);
+            AddNew(index, priority, value);
+            return true;
         }
-        _bucketIndexes[value] = index;
-        bucket.Add(value, priority);
-        OnAdded(index, priority);
+        var oldPriority = _buckets[oldIndex][value];
+        if (oldPriority >= priority)
+            return false;
+
+        Update(oldIndex, oldPriority, index, priority, value);
         return true;
     }
 
@@ -230,8 +194,7 @@ public class RadixHeapSet<T> : IEnumerable<(long Priority, T Value)>
                 if (priority < minPriority)
                     return Empty;
 
-                MinPriority = priority;
-                Redistribute(index);
+                Redistribute(index, priority);
                 return ExtractBucket0();
             }
         }
@@ -252,8 +215,7 @@ public class RadixHeapSet<T> : IEnumerable<(long Priority, T Value)>
                 if (index == 0)
                     // No need for update
                     return;
-                MinPriority = GetBucketMin(index);
-                Redistribute(index);
+                Redistribute(index, GetBucketMin(index));
                 return;
             }
         }
@@ -261,20 +223,67 @@ public class RadixHeapSet<T> : IEnumerable<(long Priority, T Value)>
             $"{GetType().GetName()}: internal structure is corrupted.");
     }
 
-    // Requires: buckets [0, index) are empty, and MinPriority <= the min priority of bucket[index]
-    private void Redistribute(int index)
+    // Requires: buckets [0, index) are empty, and minPriority <= the min priority of bucket[index].
+    // Everything that can throw (allocation, insertion) happens before the first field changes:
+    // a heap that loses entries mid-move answers KeyNotFoundException to every later update.
+    private void Redistribute(int index, long minPriority)
     {
         var bucket = _buckets[index];
-        _buckets[index] = new Dictionary<T, long>();
+        var moved = new Dictionary<T, long>?[index + 1];
+        var mins = new long[index + 1];
+        moved[index] = new Dictionary<T, long>();
         for (var i = 0; i <= index; i++)
-            _bucketMins[i] = long.MaxValue;
+            mins[i] = long.MaxValue;
         foreach (var (value, p) in bucket) {
-            var i = GetBucketIndexUnchecked(p);
-            _bucketIndexes[value] = i;
-            _buckets[i].Add(value, p);
-            if (p < _bucketMins[i])
-                _bucketMins[i] = p;
+            var i = GetBucketIndexUnchecked(minPriority, p);
+            (moved[i] ??= new Dictionary<T, long>()).Add(value, p);
+            if (p < mins[i])
+                mins[i] = p;
         }
+
+        MinPriority = minPriority;
+        for (var i = 0; i <= index; i++) {
+            if (moved[i] is { } target)
+                _buckets[i] = target;
+            _bucketMins[i] = mins[i];
+        }
+        foreach (var (value, p) in bucket)
+            SetExisting(_bucketIndexes, value, GetBucketIndexUnchecked(minPriority, p));
+    }
+
+    private void AddNew(int index, long priority, T value)
+    {
+        try {
+            _buckets[index].Add(value, priority);
+        }
+        catch {
+            _bucketIndexes.Remove(value);
+            throw;
+        }
+        OnAdded(index, priority);
+    }
+
+    private void Update(int oldIndex, long oldPriority, int index, long priority, T value)
+    {
+        if (oldIndex == index)
+            SetExisting(_buckets[index], value, priority);
+        else {
+            _buckets[index].Add(value, priority);
+            SetExisting(_bucketIndexes, value, index);
+            _buckets[oldIndex].Remove(value);
+        }
+        OnRemoved(oldIndex, oldPriority);
+        OnAdded(index, priority);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void SetExisting<TValue>(Dictionary<T, TValue> dictionary, T key, TValue value)
+    {
+#if NET6_0_OR_GREATER
+        CollectionsMarshal.GetValueRefOrNullRef(dictionary, key) = value;
+#else
+        dictionary[key] = value;
+#endif
     }
 
     private IReadOnlyDictionary<T, long> ExtractBucket0()
@@ -334,9 +343,9 @@ public class RadixHeapSet<T> : IEnumerable<(long Priority, T Value)>
 #endif
     }
 
-    private int GetBucketIndexUnchecked(long priority)
+    private static int GetBucketIndexUnchecked(long minPriority, long priority)
     {
-        var xor = MinPriority ^ priority;
+        var xor = minPriority ^ priority;
         return xor == 0 ? 0 : 1 + Bits.LeadingBitIndex((ulong)xor);
     }
 }
