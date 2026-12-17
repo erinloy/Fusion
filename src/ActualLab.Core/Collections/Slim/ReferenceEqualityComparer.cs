@@ -10,5 +10,9 @@ public sealed class ReferenceEqualityComparer<T> : IEqualityComparer<T>
     public static readonly ReferenceEqualityComparer<T> Instance = new();
 
     public bool Equals(T? x, T? y) => ReferenceEquals(x, y);
-    public int GetHashCode(T obj) => RuntimeHelpers.GetHashCode(obj);
+    // An IIdentityHashed type's own hash stands for its identity: the runtime's identity hash is never taken for it (see IIdentityHashed)
+    private static readonly bool AllIdentityHashed = typeof(IIdentityHashed).IsAssignableFrom(typeof(T));
+
+    public int GetHashCode(T obj)
+        => AllIdentityHashed || obj is IIdentityHashed ? obj.GetHashCode() : RuntimeHelpers.GetHashCode(obj);
 }

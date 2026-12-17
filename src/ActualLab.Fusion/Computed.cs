@@ -40,7 +40,7 @@ public interface IComputed : IResult, IHasVersion<ulong>
 /// The core abstraction of Fusion: a cached computation result with consistency state,
 /// dependency tracking, and automatic invalidation propagation.
 /// </summary>
-public abstract partial class Computed : IComputed, IGenericTimeoutHandler
+public abstract partial class Computed : IComputed, IGenericTimeoutHandler, IIdentityHashed
 {
     protected const int ConsistencyStateMask = 0xFF;
 
@@ -192,7 +192,8 @@ public abstract partial class Computed : IComputed, IGenericTimeoutHandler
             : $"{baseFormat}, invalidated by: {invalidationSource.ToString(invalidationSourceFormat)}";
     }
 
-    public override int GetHashCode()
+    // Sealed: IIdentityHashed - reference sets and keep-alive slots hash a computed by its Version, never by the runtime's identity hash
+    public sealed override int GetHashCode()
         => unchecked((int)Version);
 
     // GetValuePromise, UpdateUntyped & UseUntyped

@@ -7,5 +7,6 @@ public readonly record struct GenericTimeoutSlot(IGenericTimeoutHandler Handler,
 {
     // Equality relies solely on referential equality of a Handler
     public bool Equals(GenericTimeoutSlot other) => ReferenceEquals(Handler, other.Handler);
-    public override int GetHashCode() => RuntimeHelpers.GetHashCode(Handler);
+    // an IIdentityHashed handler (a Computed) hashes by its own identity number: no runtime identity hash, so no sync block beside its lock
+    public override int GetHashCode() => Handler is IIdentityHashed ? Handler.GetHashCode() : RuntimeHelpers.GetHashCode(Handler);
 }
